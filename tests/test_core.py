@@ -157,3 +157,29 @@ def test_nuinsseg_discovery_selects_tissue_images_and_label_masks(tmp_path):
     assert row.ambiguous_pixel_count == 4
     assert row.organ_metadata == "bladder"
     assert row.species_metadata == "human"
+
+
+def test_nuinsseg_discovery_matches_image_and_masks_with_different_extensions(tmp_path):
+    import cv2
+
+    organ = tmp_path / "human bladder"
+    image = np.full((16, 16, 3), 180, dtype=np.uint8)
+    labels = np.zeros((16, 16), dtype=np.uint8)
+    labels[3:7, 4:8] = 1
+    vague = np.zeros((16, 16), dtype=np.uint8)
+    paths = [
+        (organ / "tissue images" / "human_bladder_01.png", image),
+        (organ / "label masks" / "human_bladder_01.tif", labels),
+        (organ / "vague areas" / "mask binary" / "human_bladder_01.tiff", vague),
+    ]
+    for path, data in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assert cv2.imwrite(str(path), data)
+
+    manifest = discover_pairs(tmp_path)
+    assert len(manifest) == 1
+    row = manifest.iloc[0]
+    assert Path(row.image_path).suffix == ".png"
+    assert Path(row.mask_path).suffix == ".tif"
+    assert Path(row.ambiguous_mask_path).suffix == ".tiff"
+    assert row.object_count == 1

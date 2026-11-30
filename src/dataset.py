@@ -87,6 +87,25 @@ def _normalized_directory_name(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[_-]+", " ", value.strip().lower()))
 
 
+def _find_same_stem_file(directory: Path, relative_path: str) -> tuple[Path | None, list[Path]]:
+    """Find a same-relative-stem file, allowing paired image/mask extensions to differ."""
+    relative = Path(relative_path)
+    parent = directory / relative.parent
+    if not parent.is_dir():
+        return None, []
+    exact = parent / relative.name
+    if exact.is_file():
+        return exact, [exact]
+    matches = sorted(
+        path
+        for path in parent.iterdir()
+        if path.is_file()
+        and path.suffix.lower() in IMAGE_EXTENSIONS
+        and path.stem.casefold() == relative.stem.casefold()
+    )
+    return (matches[0] if len(matches) == 1 else None), matches
+
+
 def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
     """Pair NuInsSeg's source images and instance labels, excluding derived maps."""
     relative_parts = {path: path.relative_to(root).parts for path in files}
@@ -135,10 +154,18 @@ def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
         vague_mask_dir = organ_root / "vague areas" / "mask binary"
         for image_path in organ_images:
             relative_image_path = image_path.relative_to(image_dir).as_posix()
-            label_path = label_dir / relative_image_path
-            if not label_path.is_file():
+            label_path, label_candidates = _find_same_stem_file(label_dir, relative_image_path)
+            if label_path is None and label_candidates:
+                options = ", ".join(path.relative_to(root).as_posix() for path in label_candidates)
                 issues.append(
-                    f"No matching instance label at {label_path.relative_to(root)} "
+                    f"Ambiguous same-stem instance labels for {image_path.relative_to(root)}: {options}"
+                )
+                continue
+            if label_path is None:
+                expected_label = label_dir / relative_image_path
+                issues.append(
+                    f"No matching instance label (same basename, any supported image extension) "
+                    f"under {expected_label.parent.relative_to(root)} "
                     f"for image: {image_path.relative_to(root)}"
                 )
                 continue
@@ -156,9 +183,15 @@ def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
                     f"{image_array.shape[:2]} vs {label_path.relative_to(root)} {raw_mask.shape[:2]}"
                 )
                 continue
-            ambiguous_path = vague_mask_dir / relative_image_path
-            if not ambiguous_path.is_file():
-                ambiguous_path = None
+            ambiguous_path, ambiguous_candidates = _find_same_stem_file(
+                vague_mask_dir, relative_image_path
+            )
+            if ambiguous_path is None and ambiguous_candidates:
+                options = ", ".join(path.relative_to(root).as_posix() for path in ambiguous_candidates)
+                issues.append(
+                    f"Ambiguous same-stem vague-area masks for {image_path.relative_to(root)}: {options}"
+                )
+                continue
             ambiguous_pixel_count = None
             if vague_mask_dir.is_dir() and ambiguous_path is None:
                 issues.append(
