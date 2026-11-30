@@ -132,23 +132,14 @@ def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
             issues.append(f"No 'label masks' folder for image folder: {image_dir.relative_to(root)}")
             continue
         organ_images = [path for path in image_paths if path.parent == image_dir]
-        labels_by_relative_path = {
-            path.relative_to(label_dir).as_posix(): path
-            for path in files
-            if path == label_dir or label_dir in path.parents
-        }
         vague_mask_dir = organ_root / "vague areas" / "mask binary"
-        vague_masks = {
-            path.relative_to(vague_mask_dir).as_posix(): path
-            for path in files
-            if path == vague_mask_dir or vague_mask_dir in path.parents
-        } if vague_mask_dir.is_dir() else {}
         for image_path in organ_images:
             relative_image_path = image_path.relative_to(image_dir).as_posix()
-            label_path = labels_by_relative_path.get(relative_image_path)
-            if label_path is None:
+            label_path = label_dir / relative_image_path
+            if not label_path.is_file():
                 issues.append(
-                    f"No matching instance label in 'label masks' for image: {image_path.relative_to(root)}"
+                    f"No matching instance label at {label_path.relative_to(root)} "
+                    f"for image: {image_path.relative_to(root)}"
                 )
                 continue
             image_array = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -165,7 +156,9 @@ def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
                     f"{image_array.shape[:2]} vs {label_path.relative_to(root)} {raw_mask.shape[:2]}"
                 )
                 continue
-            ambiguous_path = vague_masks.get(relative_image_path)
+            ambiguous_path = vague_mask_dir / relative_image_path
+            if not ambiguous_path.is_file():
+                ambiguous_path = None
             ambiguous_pixel_count = None
             if vague_mask_dir.is_dir() and ambiguous_path is None:
                 issues.append(
