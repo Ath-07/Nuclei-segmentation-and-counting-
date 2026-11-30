@@ -184,7 +184,7 @@ def evaluate(
         gt_area_percentage = float(100 * int((ground_truth > 0).sum()) / int(tissue.sum()))
         predictions = {
             "Otsu+Watershed": segment_nuclei(image_rgb, classical_parameters),
-            "Mask R-CNN": None,
+            "Mask R-CNN": model_predictor.predict_masks(row.image_path),
         }
         if ambiguous is not None:
             predictions["Otsu+Watershed"][ambiguous] = 0
@@ -198,14 +198,12 @@ def evaluate(
                 )
         else:
             predictions["SAM ViT-B (zero-shot)"] = None
-        predictions["Mask R-CNN"] = model_predictor.predict(row.image_path)
         for method in methods:
             if method == "SAM ViT-B (zero-shot)" and sam is None:
                 rows.append({"image_id": image_id, "method": method, "status": sam_status})
                 continue
             if method == "Mask R-CNN":
-                result = predictions[method]
-                pred_masks = result["masks"]
+                pred_masks = predictions[method]
                 if ambiguous is not None and len(pred_masks):
                     pred_masks = np.logical_and(pred_masks, ~ambiguous[None, :, :])
                     pred_masks = pred_masks[pred_masks.flatten(1).any(1)]
@@ -272,12 +270,9 @@ def evaluate(
                     gt[example_ambiguous] = 0
                     gt = _compact_labels(gt)
                 if method == "Mask R-CNN":
-                    pred = model_predictor.predict(source.image_path)
-                    pred_masks = pred["masks"]
-                    for index, mask in enumerate(pred["masks"], start=1):
-                        if example_ambiguous is not None:
-                            mask = np.logical_and(mask, ~example_ambiguous)
-                        pred_masks[index - 1] = mask
+                    pred_masks = model_predictor.predict_masks(source.image_path)
+                    if example_ambiguous is not None:
+                        pred_masks = np.logical_and(pred_masks, ~example_ambiguous[None, :, :])
                     pred_masks = pred_masks[pred_masks.flatten(1).any(1)]
                     pred_labels = pred_masks
                 elif method == "Otsu+Watershed":

@@ -48,12 +48,14 @@ class NucleiPredictor:
         self.model.load_state_dict(checkpoint["model"])
         self.model.eval()
 
-    @torch.no_grad()
-    def predict(self, image_path: str | Path) -> dict[str, object]:
+    def _read_image(self, image_path: str | Path) -> np.ndarray:
         image_bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
         if image_bgr is None:
             raise FileNotFoundError(f"Could not read input image: {image_path}")
-        image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        return cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+
+    @torch.no_grad()
+    def _predict_masks(self, image_rgb: np.ndarray) -> np.ndarray:
         resized = cv2.resize(
             image_rgb, (self.image_size, self.image_size), interpolation=cv2.INTER_LINEAR
         )
@@ -69,10 +71,24 @@ class NucleiPredictor:
         if masks.shape[1:] != image_rgb.shape[:2]:
             masks = np.stack(
                 [
-                    cv2.resize(mask.astype(np.uint8), (image_rgb.shape[1], image_rgb.shape[0]), interpolation=cv2.INTER_NEAREST)
+                    cv2.resize(
+                        mask.astype(np.uint8),
+                        (image_rgb.shape[1], image_rgb.shape[0]),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
                     for mask in masks
                 ]
             ) if len(masks) else np.zeros((0, *image_rgb.shape[:2]), dtype=bool)
+        return masks
+
+    def predict_masks(self, image_path: str | Path) -> np.ndarray:
+        """Return only the predicted instance masks (used by held-out evaluation)."""
+        return self._predict_masks(self._read_image(image_path))
+
+    @torch.no_grad()
+    def predict(self, image_path: str | Path) -> dict[str, object]:
+        image_rgb = self._read_image(image_path)
+        masks = self._predict_masks(image_rgb)
         measurements = calculate_measurements(masks, image_rgb)
         labels = np.zeros(image_rgb.shape[:2], dtype=np.int32)
         for index, mask in enumerate(masks, start=1):
