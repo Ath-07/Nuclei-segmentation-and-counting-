@@ -6,3 +6,5 @@ weights/*.pth
 weights/*.tmp
 annotations/independent/
 cell_nuclei_quantification/
+.env
+.env
