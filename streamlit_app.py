@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import sys
+import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -58,6 +60,24 @@ def get_setting(name: str, default: str | None = None) -> str | None:
 
 HF_REPO_ID = get_setting("HF_MODEL_REPO", DEFAULT_HF_MODEL_REPO) or DEFAULT_HF_MODEL_REPO
 HF_TOKEN = get_setting("HF_TOKEN")
+
+
+def log(message: str) -> None:
+    """Write an immediately flushable milestone to the Cloud app logs."""
+    timestamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    print(f"[nuclei-app {timestamp}] {message}", flush=True)
+
+
+def log_exception(label: str, exc: Exception) -> None:
+    log(f"{label}: {type(exc).__name__}: {exc}")
+    traceback.print_exc(file=sys.stderr)
+    sys.stderr.flush()
+
+
+log(
+    f"startup: HF repo={HF_REPO_ID}, token_configured={bool(HF_TOKEN)}, "
+    f"torch={torch.__version__}"
+)
 
 
 @st.cache_resource(show_spinner=False)
@@ -145,10 +165,13 @@ st.caption(
 )
 
 try:
+    log(f"startup: begin {CONFIG_FILENAME} download")
     with st.spinner("Loading model configuration from Hugging Face..."):
         config_path = download_model_file(CONFIG_FILENAME, HF_REPO_ID, HF_TOKEN)
         config = load_config(str(config_path))
+    log(f"startup: {CONFIG_FILENAME} loaded path={config_path} bytes={config_path.stat().st_size}")
 except Exception as exc:
+    log_exception(f"startup: {CONFIG_FILENAME} load failed", exc)
     st.error(
         f"Could not load `{CONFIG_FILENAME}` from Hugging Face repo "
         f"`{HF_REPO_ID}`: {type(exc).__name__}: {exc}"
@@ -243,10 +266,16 @@ run = st.button(
 if run and uploaded is not None:
     temp_path: Path | None = None
     try:
+        log(f"inference: start uploaded_file={uploaded.name}")
         image_rgb, temp_path = save_upload(uploaded)
+        log(f"inference: image decoded shape={image_rgb.shape}")
 
+        log(f"inference: begin {WEIGHTS_FILENAME} download")
         with st.spinner("Downloading model weights from Hugging Face..."):
             checkpoint_path = download_model_file(WEIGHTS_FILENAME, HF_REPO_ID, HF_TOKEN)
+        log(f"inference: weights ready path={checkpoint_path} bytes={checkpoint_path.stat().st_size}")
+
+        log(f"inference: begin model load device={device_choice}")
         with st.spinner("Loading model..."):
             predictor = load_predictor(
                 str(checkpoint_path),
@@ -257,14 +286,20 @@ if run and uploaded is not None:
                 int(min_prediction_area),
                 device_choice,
             )
+        log(f"inference: model loaded device={predictor.device}")
+
+        log("inference: begin predict_masks")
         with st.spinner("Segmenting nuclei..."):
             masks = predictor.predict_masks(str(temp_path))
-            tissue_mask = estimate_tissue_mask(
-                image_rgb, int(saturation_threshold), int(value_threshold)
-            )
-            measurements = calculate_measurements(masks, image_rgb, tissue_mask)
-            labels = masks_to_labels(masks, image_rgb.shape[:2])
-            overlay = overlay_instances(image_rgb, labels)
+        log(f"inference: predict_masks complete count={len(masks)}")
+
+        tissue_mask = estimate_tissue_mask(
+            image_rgb, int(saturation_threshold), int(value_threshold)
+        )
+        measurements = calculate_measurements(masks, image_rgb, tissue_mask)
+        labels = masks_to_labels(masks, image_rgb.shape[:2])
+        overlay = overlay_instances(image_rgb, labels)
+        log("inference: measurements and overlay complete")
 
         st.subheader("Results")
         left, right = st.columns(2)
@@ -329,11 +364,14 @@ if run and uploaded is not None:
                 "- **Density** = nuclei per million tissue pixels; physical cells/mm² would require "
                 "calibrated pixel spacing, which is not assumed here."
             )
+        log("inference: results rendered")
     except Exception as exc:
+        log_exception("inference: failed", exc)
         st.error(f"Inference failed: {type(exc).__name__}: {exc}")
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+        log("inference: cleanup complete")
 
 st.caption(
     "Model outputs are image-analysis aids. Tissue masks are heuristic and pale tissue or "

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 
 import cv2
@@ -31,9 +32,15 @@ class NucleiPredictor:
                 "weights are not included or fabricated."
             )
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-        checkpoint = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
+        checkpoint = torch.load(
+            self.checkpoint_path,
+            map_location="cpu",
+            weights_only=False,
+            mmap=True,
+        )
         if "model" not in checkpoint:
             raise ValueError(f"Checkpoint has no model state: {self.checkpoint_path}")
+        state_dict = checkpoint["model"]
         self.image_size = image_size
         self.score_threshold = score_threshold
         self.nms_threshold = nms_threshold
@@ -45,8 +52,11 @@ class NucleiPredictor:
             nms_threshold=nms_threshold,
             max_detections=max_detections,
         ).to(self.device)
-        self.model.load_state_dict(checkpoint["model"])
+        self.model.load_state_dict(state_dict)
         self.model.eval()
+        del state_dict
+        del checkpoint
+        gc.collect()
 
     def _read_image(self, image_path: str | Path) -> np.ndarray:
         image_bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
@@ -89,7 +99,7 @@ class NucleiPredictor:
     def predict(self, image_path: str | Path) -> dict[str, object]:
         image_rgb = self._read_image(image_path)
         masks = self._predict_masks(image_rgb)
-        measurements = calculate_measurements(masks, image_rgb)
+        measurements: dict[str, object] = dict(calculate_measurements(masks, image_rgb))
         labels = np.zeros(image_rgb.shape[:2], dtype=np.int32)
         for index, mask in enumerate(masks, start=1):
             labels[np.logical_and(mask, labels == 0)] = index
