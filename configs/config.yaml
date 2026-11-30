@@ -1,0 +1,43 @@
+seed: 19
+paths:
+  dataset_root: ""
+  output_dir: results
+  checkpoint: weights/best_maskrcnn.pth
+  sam_checkpoint: weights/sam_vit_b_01ec64.pth
+  sam_cache: results/sam_cache
+data:
+  image_size: 1024
+  train_fraction: 0.70
+  validation_fraction: 0.15
+  test_fraction: 0.15
+  min_instance_area: 8
+  tissue_saturation_threshold: 12
+  tissue_value_threshold: 235
+model:
+  num_classes: 2
+  batch_size: 2
+  epochs: 30
+  learning_rate: 0.005
+  momentum: 0.9
+  weight_decay: 0.0005
+  score_threshold: 0.5
+  nms_threshold: 0.5
+  max_detections: 300
+  min_prediction_area: 8
+  early_stopping_patience: 7
+  num_workers: 2
+  use_amp: true
+classical:
+  min_instance_area: 20
+  max_instance_area: 12000
+  distance_peak_fraction: 0.35
+  opening_kernel: 3
+  closing_kernel: 5
+sam:
+  enabled: false
+  points_per_side: 24
+  pred_iou_threshold: 0.80
+  stability_score_threshold: 0.85
+  min_mask_area: 20
+  max_mask_area_fraction: 0.20
+  duplicate_iou_threshold: 0.70
