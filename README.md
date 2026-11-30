@@ -115,14 +115,18 @@ Training saves the current best checkpoint to `weights/best_maskrcnn.pth` based 
 
 ## Streamlit inference app
 
-A local web UI for the downloaded Kaggle checkpoint is provided in `streamlit_app.py`. It defaults to `cell_nuclei_quantification/weights/best_maskrcnn.pth` and the thresholds in `configs/config.yaml`, accepts an uploaded image patch, and returns the instance overlay plus count, union area, tissue area, area percentage, and density.
+`streamlit_app.py` is a Streamlit Community Cloud–ready inference UI. It downloads `config.yaml` and `best_maskrcnn.pth` from the public Hugging Face model repo `Athshetwe/nuclei-maskrcnn`, so model weights are not stored in this Git repository. It accepts an uploaded image patch and returns the instance overlay plus count, union area, tissue area, area percentage, and density.
+
+Deploy this repository to Streamlit Community Cloud with `streamlit_app.py` as the entry point. Root `requirements.txt` installs the app dependencies. No Hugging Face secrets are needed for the public repo; `HF_MODEL_REPO` can be set in secrets/environment to use another repo, and `HF_TOKEN` is only needed if that repo is private.
+
+Run locally:
 
 ```bash
-python -m pip install -r requirements_app.txt
-streamlit run streamlit_app.py
+python -m pip install -r requirements.txt
+python -m streamlit run streamlit_app.py
 ```
 
-The app uses the local `src/` code, so no GPU/Kaggle runtime is required for inference; a CPU-only PyTorch/torchvision build works but is slower. Override checkpoint path, image size, score/NMS thresholds, device, and tissue thresholds in the sidebar. It also displays the held-out `comparison.csv` from `cell_nuclei_quantification/results/evaluation/` when present.
+Inference uses the local `src/` code, so no GPU/Kaggle runtime is required; a CPU-only PyTorch/torchvision build works but is slower. Image size, score/NMS thresholds, minimum area, maximum detections, device, and tissue thresholds can be changed in the sidebar.
 
 ## Tests
 

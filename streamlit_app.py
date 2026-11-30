@@ -1,12 +1,16 @@
 """Streamlit inference app for the fine-tuned Mask R-CNN nuclei detector.
 
-Run from the project root:
+Model files are downloaded from the public Hugging Face model repo
+``Athshetwe/nuclei-maskrcnn`` and cached by Streamlit/HF Hub.
 
-    streamlit run streamlit_app.py
+Run locally from the project root:
+
+    python -m streamlit run streamlit_app.py
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -19,15 +23,16 @@ import streamlit as st
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-st.set_page_config(page_title="Nuclei Counter", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="Nuclei counter", page_icon="🧬", layout="wide")
 
-DEFAULT_OUTPUT_ROOT = PROJECT_ROOT / "cell_nuclei_quantification"
-DEFAULT_CHECKPOINT = DEFAULT_OUTPUT_ROOT / "weights" / "best_maskrcnn.pth"
-CONFIG_PATH = PROJECT_ROOT / "configs" / "config.yaml"
+DEFAULT_HF_MODEL_REPO = "Athshetwe/nuclei-maskrcnn"
+CONFIG_FILENAME = "config.yaml"
+WEIGHTS_FILENAME = "best_maskrcnn.pth"
 
 try:
     import torch
     import yaml
+    from huggingface_hub import hf_hub_download
 
     from src.inference import NucleiPredictor
     from src.measurements import calculate_measurements
@@ -36,15 +41,42 @@ try:
 except ImportError as exc:
     st.error(
         f"Missing dependency: {exc}. Install the app dependencies with "
-        "`python -m pip install -r requirements_app.txt` and restart Streamlit."
+        "`python -m pip install -r requirements.txt` and restart Streamlit."
     )
     st.stop()
+
+
+def get_setting(name: str, default: str | None = None) -> str | None:
+    """Prefer Streamlit secrets, then environment variables, then a default."""
+    try:
+        secret_value = st.secrets.get(name)
+    except Exception:
+        secret_value = None
+    value = secret_value or os.environ.get(name)
+    return str(value) if value else default
+
+
+HF_REPO_ID = get_setting("HF_MODEL_REPO", DEFAULT_HF_MODEL_REPO) or DEFAULT_HF_MODEL_REPO
+HF_TOKEN = get_setting("HF_TOKEN")
+
+
+@st.cache_resource(show_spinner=False)
+def download_model_file(filename: str, repo_id: str, token: str | None) -> Path:
+    """Download one file from HF and return its local cached path."""
+    return Path(
+        hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            repo_type="model",
+            token=token,
+        )
+    )
 
 
 @st.cache_data(show_spinner=False)
 def load_config(path: str) -> dict:
     with open(path, encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+        return yaml.safe_load(handle) or {}
 
 
 @st.cache_resource(show_spinner=False)
@@ -106,23 +138,32 @@ def instance_table(masks: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-config = load_config(str(CONFIG_PATH))
-data_cfg, model_cfg = config.get("data", {}), config.get("model", {})
-
-st.title("Automated Cell Nuclei Counting")
+st.title("Automated cell nuclei counting")
 st.caption(
     "Fine-tuned Mask R-CNN instance segmentation on H&E patches. "
     "Research/educational use only — not a clinical tool."
 )
 
+try:
+    with st.spinner("Loading model configuration from Hugging Face..."):
+        config_path = download_model_file(CONFIG_FILENAME, HF_REPO_ID, HF_TOKEN)
+        config = load_config(str(config_path))
+except Exception as exc:
+    st.error(
+        f"Could not load `{CONFIG_FILENAME}` from Hugging Face repo "
+        f"`{HF_REPO_ID}`: {type(exc).__name__}: {exc}"
+    )
+    st.stop()
+
+data_cfg, model_cfg = config.get("data", {}), config.get("model", {})
+
 with st.sidebar:
     st.header("Model")
-    checkpoint_text = st.text_input("Checkpoint path", str(DEFAULT_CHECKPOINT))
-    checkpoint_path = Path(checkpoint_text).expanduser()
-    if checkpoint_path.is_file():
-        st.caption(f"Checkpoint found ({checkpoint_path.stat().st_size / 1e6:.0f} MB)")
-    else:
-        st.warning("Checkpoint not found at this path.")
+    st.caption(f"Hugging Face repo: `{HF_REPO_ID}`")
+    st.caption(
+        f"Files: `{CONFIG_FILENAME}`, `{WEIGHTS_FILENAME}`. "
+        "Weights download on first inference."
+    )
 
     image_size = st.number_input(
         "Input image side (px)",
@@ -157,7 +198,11 @@ with st.sidebar:
         max_value=2000,
         value=int(model_cfg.get("max_detections", 300)),
     )
-    device_choice = st.selectbox("Device", options=["auto", "cpu", "cuda"], index=0)
+
+    device_options = ["auto", "cpu"]
+    if torch.cuda.is_available():
+        device_options.append("cuda")
+    device_choice = st.selectbox("Device", options=device_options, index=0)
     st.caption(f"PyTorch {torch.__version__} | CUDA available: {torch.cuda.is_available()}")
 
     st.header("Tissue estimation")
@@ -175,30 +220,33 @@ with st.sidebar:
     )
     show_tissue = st.checkbox("Show estimated tissue mask", value=False)
 
-    st.header("Downloaded results")
-    comparison_path = DEFAULT_OUTPUT_ROOT / "results" / "evaluation" / "comparison.csv"
-    if comparison_path.is_file():
-        st.caption(f"Found {comparison_path.relative_to(PROJECT_ROOT)}")
-    else:
-        st.caption("No evaluation CSV found in cell_nuclei_quantification/results.")
-
 st.subheader("Input image")
 uploaded = st.file_uploader(
     "Upload an H&E image patch",
     type=["png", "jpg", "jpeg", "tif", "tiff", "bmp"],
 )
 if uploaded is not None:
-    st.image(uploaded, caption=uploaded.name, use_container_width=True)
+    st.image(
+        uploaded,
+        caption=uploaded.name,
+        width="stretch",
+        alt="Uploaded histology image patch",
+    )
 
-run = st.button("Run inference", type="primary", disabled=uploaded is None)
+run = st.button(
+    "Run inference",
+    type="primary",
+    disabled=uploaded is None,
+    icon=":material/play_arrow:",
+)
 
 if run and uploaded is not None:
-    if not checkpoint_path.is_file():
-        st.error(f"Checkpoint not found: {checkpoint_path}")
-        st.stop()
     temp_path: Path | None = None
     try:
         image_rgb, temp_path = save_upload(uploaded)
+
+        with st.spinner("Downloading model weights from Hugging Face..."):
+            checkpoint_path = download_model_file(WEIGHTS_FILENAME, HF_REPO_ID, HF_TOKEN)
         with st.spinner("Loading model..."):
             predictor = load_predictor(
                 str(checkpoint_path),
@@ -221,11 +269,26 @@ if run and uploaded is not None:
         st.subheader("Results")
         left, right = st.columns(2)
         with left:
-            st.image(image_rgb, caption="Original", use_container_width=True)
+            st.image(
+                image_rgb,
+                caption="Original",
+                width="stretch",
+                alt="Original uploaded histology image",
+            )
         with right:
-            st.image(overlay, caption="Predicted instances", use_container_width=True)
+            st.image(
+                overlay,
+                caption="Predicted instances",
+                width="stretch",
+                alt="Predicted nuclei outlined over the uploaded image",
+            )
         if show_tissue:
-            st.image(tissue_mask, caption="Estimated tissue area", use_container_width=True)
+            st.image(
+                tissue_mask,
+                caption="Estimated tissue area",
+                width="stretch",
+                alt="Estimated tissue mask used for area calculations",
+            )
 
         m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("Nuclei count", int(measurements["nuclei_count"]))
@@ -245,12 +308,17 @@ if run and uploaded is not None:
             if details.empty:
                 st.write("No nuclei detected with the current thresholds.")
             else:
-                st.dataframe(details, use_container_width=True, hide_index=True)
+                st.dataframe(
+                    details,
+                    hide_index=True,
+                    alt="Area and bounding box for each predicted nucleus",
+                )
                 st.download_button(
                     "Download per-instance CSV",
                     details.to_csv(index=False).encode("utf-8"),
                     file_name="nuclei_instances.csv",
                     mime="text/csv",
+                    width="stretch",
                 )
 
         with st.expander("How these numbers are defined"):
@@ -266,13 +334,6 @@ if run and uploaded is not None:
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
-
-with st.expander("Held-out performance of this checkpoint"):
-    if comparison_path.is_file():
-        comparison = pd.read_csv(comparison_path)
-        st.dataframe(comparison, use_container_width=True, hide_index=True)
-    else:
-        st.info("No comparison.csv found under cell_nuclei_quantification/results/evaluation.")
 
 st.caption(
     "Model outputs are image-analysis aids. Tissue masks are heuristic and pale tissue or "
