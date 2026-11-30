@@ -206,7 +206,7 @@ def evaluate(
                 pred_masks = predictions[method]
                 if ambiguous is not None and len(pred_masks):
                     pred_masks = np.logical_and(pred_masks, ~ambiguous[None, :, :])
-                    pred_masks = pred_masks[pred_masks.flatten(1).any(1)]
+                    pred_masks = pred_masks[np.any(pred_masks, axis=(1, 2))]
                 pred_labels = np.zeros(ground_truth.shape, dtype=np.int32)
                 for index, mask in enumerate(pred_masks, start=1):
                     pred_labels[np.logical_and(mask, pred_labels == 0)] = index
@@ -273,7 +273,7 @@ def evaluate(
                     pred_masks = model_predictor.predict_masks(source.image_path)
                     if example_ambiguous is not None:
                         pred_masks = np.logical_and(pred_masks, ~example_ambiguous[None, :, :])
-                    pred_masks = pred_masks[pred_masks.flatten(1).any(1)]
+                    pred_masks = pred_masks[np.any(pred_masks, axis=(1, 2))]
                     pred_labels = pred_masks
                 elif method == "Otsu+Watershed":
                     pred_labels = segment_nuclei(image, classical_parameters)
