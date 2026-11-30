@@ -113,6 +113,17 @@ The project does not claim that anyone has independently annotated data. Follow 
 
 Training saves the current best checkpoint to `weights/best_maskrcnn.pth` based on **validation count MAE** and the latest resumable training state to `weights/best_maskrcnn_latest.pth`. Resume with `--resume`, which loads that latest state. Never rename an inference-only best checkpoint and expect optimizer state. Checkpoints are generated only after real training.
 
+## Streamlit inference app
+
+A local web UI for the downloaded Kaggle checkpoint is provided in `streamlit_app.py`. It defaults to `cell_nuclei_quantification/weights/best_maskrcnn.pth` and the thresholds in `configs/config.yaml`, accepts an uploaded image patch, and returns the instance overlay plus count, union area, tissue area, area percentage, and density.
+
+```bash
+python -m pip install -r requirements_app.txt
+streamlit run streamlit_app.py
+```
+
+The app uses the local `src/` code, so no GPU/Kaggle runtime is required for inference; a CPU-only PyTorch/torchvision build works but is slower. Override checkpoint path, image size, score/NMS thresholds, device, and tissue thresholds in the sidebar. It also displays the held-out `comparison.csv` from `cell_nuclei_quantification/results/evaluation/` when present.
+
 ## Tests
 
 ```bash
