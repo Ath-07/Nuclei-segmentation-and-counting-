@@ -34,7 +34,7 @@ classical:
   opening_kernel: 3
   closing_kernel: 5
 sam:
-  enabled: false
+  enabled: true
   points_per_side: 24
   pred_iou_threshold: 0.80
   stability_score_threshold: 0.85
