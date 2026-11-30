@@ -83,6 +83,181 @@ def _has_path_token(path: Path, tokens: tuple[str, ...]) -> bool:
     )
 
 
+def _normalized_directory_name(value: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[_-]+", " ", value.strip().lower()))
+
+
+def _discover_nuinsseg_pairs(root: Path, files: list[Path]) -> pd.DataFrame:
+    """Pair NuInsSeg's source images and instance labels, excluding derived maps."""
+    relative_parts = {path: path.relative_to(root).parts for path in files}
+    tissue_dirs = {
+        path.parents[0]
+        for path in files
+        if len(relative_parts[path]) >= 2
+        and _normalized_directory_name(relative_parts[path][-2]) == "tissue images"
+    }
+    label_dirs = {
+        path.parents[0]
+        for path in files
+        if len(relative_parts[path]) >= 2
+        and _normalized_directory_name(relative_parts[path][-2]) == "label masks"
+    }
+    if not tissue_dirs and not label_dirs:
+        raise ValueError("NuInsSeg directory structure was detected incompletely: no tissue images or label masks.")
+    if not tissue_dirs or not label_dirs:
+        raise ValueError(
+            "NuInsSeg-style layout requires both 'tissue images' and 'label masks' folders. "
+            f"Found {len(tissue_dirs)} image folders and {len(label_dirs)} instance-label folders."
+        )
+    image_dirs_by_organ = {directory.parent: directory for directory in tissue_dirs}
+    label_dirs_by_organ = {directory.parent: directory for directory in label_dirs}
+    issues: list[str] = []
+    rows: list[dict[str, Any]] = []
+    matched_label_paths: set[Path] = set()
+    matched_ambiguous_paths: set[Path] = set()
+    for organ_root in sorted(set(label_dirs_by_organ) - set(image_dirs_by_organ), key=str):
+        issues.append(
+            f"'label masks' folder has no matching 'tissue images' folder: "
+            f"{label_dirs_by_organ[organ_root].relative_to(root)}"
+        )
+    image_paths = sorted(
+        path
+        for path in files
+        if len(relative_parts[path]) >= 2
+        and _normalized_directory_name(relative_parts[path][-2]) == "tissue images"
+    )
+    for organ_root, image_dir in sorted(image_dirs_by_organ.items(), key=lambda item: str(item[0])):
+        label_dir = label_dirs_by_organ.get(organ_root)
+        if label_dir is None:
+            issues.append(f"No 'label masks' folder for image folder: {image_dir.relative_to(root)}")
+            continue
+        organ_images = [path for path in image_paths if path.parent == image_dir]
+        labels_by_relative_path = {
+            path.relative_to(label_dir).as_posix(): path
+            for path in files
+            if path == label_dir or label_dir in path.parents
+        }
+        vague_mask_dir = organ_root / "vague areas" / "mask binary"
+        vague_masks = {
+            path.relative_to(vague_mask_dir).as_posix(): path
+            for path in files
+            if path == vague_mask_dir or vague_mask_dir in path.parents
+        } if vague_mask_dir.is_dir() else {}
+        for image_path in organ_images:
+            relative_image_path = image_path.relative_to(image_dir).as_posix()
+            label_path = labels_by_relative_path.get(relative_image_path)
+            if label_path is None:
+                issues.append(
+                    f"No matching instance label in 'label masks' for image: {image_path.relative_to(root)}"
+                )
+                continue
+            image_array = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+            raw_mask = cv2.imread(str(label_path), cv2.IMREAD_UNCHANGED)
+            if image_array is None:
+                issues.append(f"Unreadable tissue image: {image_path.relative_to(root)}")
+                continue
+            if raw_mask is None:
+                issues.append(f"Unreadable instance annotation: {label_path.relative_to(root)}")
+                continue
+            if image_array.shape[:2] != raw_mask.shape[:2]:
+                issues.append(
+                    f"Image/label dimensions differ: {image_path.relative_to(root)} "
+                    f"{image_array.shape[:2]} vs {label_path.relative_to(root)} {raw_mask.shape[:2]}"
+                )
+                continue
+            ambiguous_path = vague_masks.get(relative_image_path)
+            ambiguous_pixel_count = None
+            if vague_mask_dir.is_dir() and ambiguous_path is None:
+                issues.append(
+                    f"Vague-area folder exists but has no matching mask for: {image_path.relative_to(root)}"
+                )
+                continue
+            if ambiguous_path is not None:
+                ambiguous = cv2.imread(str(ambiguous_path), cv2.IMREAD_UNCHANGED)
+                if ambiguous is None:
+                    issues.append(f"Unreadable vague-area mask: {ambiguous_path.relative_to(root)}")
+                    continue
+                if ambiguous.shape[:2] != image_array.shape[:2]:
+                    issues.append(
+                        f"Vague-area dimensions differ: {ambiguous_path.relative_to(root)}"
+                    )
+                    continue
+                ambiguous_pixel_count = (
+                    int(np.any(ambiguous != 0, axis=2).sum())
+                    if ambiguous.ndim == 3
+                    else int(np.count_nonzero(ambiguous))
+                )
+                matched_ambiguous_paths.add(ambiguous_path)
+            try:
+                labels = decode_instance_mask(raw_mask)
+            except ValueError as exc:
+                issues.append(f"Malformed instance annotation {label_path.relative_to(root)}: {exc}")
+                continue
+            matched_label_paths.add(label_path)
+            relative_organ = organ_root.relative_to(root)
+            organ_folder = relative_organ.parts[-1] if relative_organ.parts else organ_root.name
+            species_match = re.match(r"^(human|mouse)\b", organ_folder.lower())
+            organ_name = re.sub(r"^(?:human|mouse)\s*", "", organ_folder, flags=re.IGNORECASE)
+            group_match = GROUP_PATTERN.search(image_path.relative_to(root).as_posix())
+            rows.append(
+                {
+                    "image_path": str(image_path),
+                    "mask_path": str(label_path),
+                    "image_id": image_path.relative_to(root).as_posix(),
+                    "height": int(image_array.shape[0]),
+                    "width": int(image_array.shape[1]),
+                    "object_count": int(labels.max()),
+                    "annotation_unique_values": int(len(np.unique(raw_mask))),
+                    "annotation_unique_colors": int(
+                        len(np.unique(raw_mask.reshape(-1, raw_mask.shape[2]), axis=0))
+                    ) if raw_mask.ndim == 3 else None,
+                    "annotation_encoding": (
+                        "rgb_color"
+                        if raw_mask.ndim == 3
+                        else "binary_connected_components"
+                        if len(np.unique(raw_mask)) <= 2
+                        else "integer_instance_ids"
+                    ),
+                    "annotation_dtype": str(raw_mask.dtype),
+                    "ambiguous_mask_path": str(ambiguous_path) if ambiguous_path else None,
+                    "ambiguous_pixel_count": ambiguous_pixel_count,
+                    "group_id": group_match.group(0).lower() if group_match else None,
+                    "organ_metadata": organ_name,
+                    "species_metadata": species_match.group(1) if species_match else None,
+                    "metadata": relative_organ.as_posix(),
+                }
+            )
+    unmatched_labels = sorted(
+        path.relative_to(root).as_posix()
+        for path in label_dirs_by_organ.values()
+        for label_path in files
+        if (label_path == path or path in label_path.parents) and label_path not in matched_label_paths
+    )
+    issues.extend(f"Unmatched instance annotation: {path}" for path in unmatched_labels)
+    vague_mask_files = {
+        path
+        for organ_root in image_dirs_by_organ
+        for path in files
+        if (organ_root / "vague areas" / "mask binary") in path.parents
+    }
+    unmatched_ambiguous = sorted(
+        path.relative_to(root).as_posix()
+        for path in vague_mask_files - matched_ambiguous_paths
+    )
+    issues.extend(f"Unmatched vague-area annotation: {path}" for path in unmatched_ambiguous)
+    if issues:
+        shown = issues[:50]
+        remainder = (
+            f"\n- ... and {len(issues) - len(shown)} additional issues."
+            if len(issues) > len(shown)
+            else ""
+        )
+        raise ValueError("NuInsSeg dataset validation found issues:\n- " + "\n- ".join(shown) + remainder)
+    if not rows:
+        raise ValueError(f"No valid tissue-image/instance-label pairs found under {root}")
+    return pd.DataFrame(rows).sort_values("image_id").reset_index(drop=True)
+
+
 def decode_instance_mask(mask: np.ndarray, min_area: int = 1) -> np.ndarray:
     """Convert integer-label, indexed, RGB-color, or binary masks into instance IDs.
 
@@ -167,6 +342,13 @@ def discover_pairs(root: str | Path) -> pd.DataFrame:
     if not root.is_dir():
         raise FileNotFoundError(f"Dataset root is not a directory: {root}")
     files = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
+    relative_parts = [path.relative_to(root).parts for path in files]
+    has_nuinsseg_dirs = any(
+        len(parts) >= 2 and _normalized_directory_name(parts[-2]) in {"tissue images", "label masks"}
+        for parts in relative_parts
+    )
+    if has_nuinsseg_dirs:
+        return _discover_nuinsseg_pairs(root, files)
     auxiliary_masks = [p for p in files if _has_path_token(p, AUXILIARY_TOKENS)]
     primary_files = [p for p in files if p not in auxiliary_masks]
     masks = [p for p in primary_files if _is_mask_path(p)]

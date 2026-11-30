@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from src.dataset import decode_instance_mask, make_splits
+from src.dataset import decode_instance_mask, discover_pairs, make_splits
 from src.evaluation import instance_metrics, match_instances
 from src.measurements import calculate_measurements, labels_to_masks
 
@@ -117,3 +119,41 @@ def test_group_splits_are_deterministic_and_specimen_disjoint():
     assert not (groups["train"] & groups["validation"])
     assert not (groups["train"] & groups["test"])
     assert not (groups["validation"] & groups["test"])
+
+
+def test_nuinsseg_discovery_selects_tissue_images_and_label_masks(tmp_path):
+    import cv2
+
+    organ = tmp_path / "human bladder"
+    image = np.full((16, 16, 3), 180, dtype=np.uint8)
+    labels = np.zeros((16, 16), dtype=np.uint8)
+    labels[2:5, 2:5] = 1
+    labels[9:12, 9:12] = 2
+    vague = np.zeros((16, 16), dtype=np.uint8)
+    vague[0:2, 0:2] = 255
+    image_path = organ / "tissue images" / "human_bladder_01.png"
+    mask_path = organ / "label masks" / "human_bladder_01.png"
+    vague_path = organ / "vague areas" / "mask binary" / "human_bladder_01.png"
+    for path, data in [
+        (image_path, image),
+        (mask_path, labels),
+        (vague_path, vague),
+        (organ / "distance maps" / "human_bladder_01.png", labels),
+        (organ / "mask binary" / "human_bladder_01.png", labels),
+        (organ / "label masks modify" / "human_bladder_01.png", labels),
+        (organ / "nuclei border" / "disk1" / "human_bladder_01.png", labels),
+        (organ / "vague areas" / "overlay_save_path" / "human_bladder_01.png", image),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assert cv2.imwrite(str(path), data)
+
+    manifest = discover_pairs(tmp_path)
+    assert len(manifest) == 1
+    row = manifest.iloc[0]
+    assert Path(row.image_path) == image_path
+    assert Path(row.mask_path) == mask_path
+    assert Path(row.ambiguous_mask_path) == vague_path
+    assert row.object_count == 2
+    assert row.ambiguous_pixel_count == 4
+    assert row.organ_metadata == "bladder"
+    assert row.species_metadata == "human"
