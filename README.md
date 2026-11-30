@@ -117,7 +117,7 @@ Training saves the current best checkpoint to `weights/best_maskrcnn.pth` based 
 
 `streamlit_app.py` is a Streamlit Community Cloud–ready inference UI. It downloads `config.yaml` and `best_maskrcnn.pth` from the public Hugging Face model repo `Athshetwe/nuclei-maskrcnn`, so model weights are not stored in this Git repository. It accepts an uploaded image patch and returns the instance overlay plus count, union area, tissue area, area percentage, and density.
 
-Deploy this repository to Streamlit Community Cloud with `streamlit_app.py` as the entry point. Root `requirements.txt` installs the app dependencies. No Hugging Face secrets are needed for the public repo; `HF_MODEL_REPO` can be set in secrets/environment to use another repo, and `HF_TOKEN` is only needed if that repo is private.
+Deploy this repository to Streamlit Community Cloud with `streamlit_app.py` as the entry point. Root `requirements.txt` installs the app dependencies. No Hugging Face secrets are required for the public repo. `HF_MODEL_REPO` can be set in secrets/environment to use another repo. Adding `HF_TOKEN` to Streamlit secrets is optional; it avoids unauthenticated-download warnings and gives higher rate limits, and is required only if the model repo is private. Requirements pin CPU-only PyTorch wheels because Community Cloud is CPU-only.
 
 Run locally:
 
