@@ -8,3 +8,5 @@ annotations/independent/
 cell_nuclei_quantification/
 .env
 .env
+report.tex
+image.png
